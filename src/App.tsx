@@ -1,563 +1,207 @@
-import { useState, useEffect } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
 import { Button } from '@/components/ui/button'
-import { Ship, Target, Anchor, Trophy, RotateCw } from 'lucide-react'
-
-type CellState = 'empty' | 'ship' | 'hit' | 'miss' | 'sunk'
-type GamePhase = 'welcome' | 'difficulty' | 'placement' | 'battle' | 'gameover'
-type Difficulty = 'easy' | 'medium' | 'hard'
-type Orientation = 'horizontal' | 'vertical'
-
-interface ShipType {
-  name: string
-  length: number
-  placed: boolean
-}
-
-interface Cell {
-  state: CellState
-  shipId?: number
-}
-
-interface Coordinate {
-  row: number
-  col: number
-}
-
-const BOARD_SIZE = 10
-const SHIPS: ShipType[] = [
-  { name: 'Carrier', length: 5, placed: false },
-  { name: 'Battleship', length: 4, placed: false },
-  { name: 'Cruiser', length: 3, placed: false },
-  { name: 'Submarine', length: 3, placed: false },
-  { name: 'Destroyer', length: 2, placed: false },
-]
+import { Ship, Trophy, RotateCw } from 'lucide-react'
+import Board from './components/Board'
+import HUD from './components/HUD'
+import MiniLog from './components/MiniLog'
+import Scorecard from './components/Scorecard'
+import { useGameState } from './hooks/useGameState'
+import { useAI } from './hooks/useAI'
+import { useAudio } from './hooks/useAudio'
+import { BOARD_SIZE, AI_TURN_DELAY, SHIPS } from './constants/game'
+import { coordinateToNotation } from './utils/board'
 
 function App() {
-  const [gamePhase, setGamePhase] = useState<GamePhase>('welcome')
-  const [difficulty, setDifficulty] = useState<Difficulty>('medium')
-  const [playerBoard, setPlayerBoard] = useState<Cell[][]>([])
-  const [aiBoard, setAIBoard] = useState<Cell[][]>([])
-  const [playerShips, setPlayerShips] = useState<ShipType[]>(SHIPS.map(s => ({ ...s })))
-  const [currentShipIndex, setCurrentShipIndex] = useState(0)
-  const [shipOrientation, setShipOrientation] = useState<Orientation>('horizontal')
-  const [hoveredCells, setHoveredCells] = useState<Coordinate[]>([])
-  const [isPlayerTurn, setIsPlayerTurn] = useState(true)
-  const [winner, setWinner] = useState<'player' | 'ai' | null>(null)
-  const [aiMemory, setAIMemory] = useState<{
-    lastHit?: Coordinate
-    huntMode: boolean
-    targetQueue: Coordinate[]
-    hitShipCells: Coordinate[]
-  }>({ huntMode: false, targetQueue: [], hitShipCells: [] })
-  const [playerScore, setPlayerScore] = useState(0)
-  const [aiScore, setAIScore] = useState(0)
-  const [message, setMessage] = useState('')
+  const gameState = useGameState()
+  const ai = useAI()
+  const { muted, toggleMute, sfx } = useAudio()
+  
+  const handleAITurnRef = useRef<((row?: number, col?: number) => void) | null>(null)
+  const handlePlayerShotRef = useRef<((row: number, col: number) => void) | null>(null)
+  
+  const {
+    gamePhase,
+    difficulty,
+    playerBoard,
+    aiBoard,
+    playerShips,
+    currentShipIndex,
+    shipOrientation,
+    hoveredCells,
+    isPlayerTurn,
+    winner,
+    playerScore,
+    aiScore,
+    message,
+    events,
+    startGame,
+    selectDifficulty,
+    resetGame,
+    placePlayerShip,
+    handleCellHover,
+    rotateShip,
+    processPlayerShot,
+    processAIShot,
+    updatePlayerScore,
+    updateAIScore,
+    setGameOver,
+    setAITurn,
+    setPlayerTurn,
+    updateMessage,
+    placeAIShipsOnBoard,
+    pushToast,
+    pushEvent,
+    setHoveredCells,
+    setPlayerBoard,
+    setAIBoard
+  } = gameState
 
+  // Transient HUD alert and shot markers
+  const [alertMessage, setAlertMessage] = useState<string | null>(null)
+  const [enemyShotMarker, setEnemyShotMarker] = useState<{ row: number; col: number; variant: 'hit' | 'miss' } | null>(null)
+  const [aiShotMarker, setAIShotMarker] = useState<{ row: number; col: number; variant: 'ai' } | null>(null)
+  const [enemyHover, setEnemyHover] = useState<{ row: number; col: number } | null>(null)
+
+  // Keyboard shortcuts removed by design. Rotation is available via the UI button only.
+
+  // Prevent page scroll from keyboard during gameplay phases
   useEffect(() => {
-    initializeBoards()
-  }, [])
-
-  const initializeBoards = () => {
-    const emptyBoard = Array(BOARD_SIZE).fill(null).map(() =>
-      Array(BOARD_SIZE).fill(null).map(() => ({ state: 'empty' as CellState }))
-    )
-    setPlayerBoard(JSON.parse(JSON.stringify(emptyBoard)))
-    setAIBoard(JSON.parse(JSON.stringify(emptyBoard)))
-  }
-
-  const startGame = () => {
-    setGamePhase('difficulty')
-  }
-
-  const selectDifficulty = (diff: Difficulty) => {
-    setDifficulty(diff)
-    setGamePhase('placement')
-    setMessage('Place your ships on the board')
-  }
-
-  const canPlaceShip = (board: Cell[][], row: number, col: number, length: number, orientation: Orientation): boolean => {
-    if (orientation === 'horizontal') {
-      if (col + length > BOARD_SIZE) return false
-      for (let i = 0; i < length; i++) {
-        if (board[row][col + i].state === 'ship') return false
-        for (let dr = -1; dr <= 1; dr++) {
-          for (let dc = -1; dc <= 1; dc++) {
-            const newRow = row + dr
-            const newCol = col + i + dc
-            if (newRow >= 0 && newRow < BOARD_SIZE && newCol >= 0 && newCol < BOARD_SIZE) {
-              if (board[newRow][newCol].state === 'ship') return false
-            }
-          }
-        }
-      }
-    } else {
-      if (row + length > BOARD_SIZE) return false
-      for (let i = 0; i < length; i++) {
-        if (board[row + i][col].state === 'ship') return false
-        for (let dr = -1; dr <= 1; dr++) {
-          for (let dc = -1; dc <= 1; dc++) {
-            const newRow = row + i + dr
-            const newCol = col + dc
-            if (newRow >= 0 && newRow < BOARD_SIZE && newCol >= 0 && newCol < BOARD_SIZE) {
-              if (board[newRow][newCol].state === 'ship') return false
-            }
-          }
-        }
+    if (!(gamePhase === 'placement' || gamePhase === 'battle')) return
+    const preventScrollKeys = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.closest('input, textarea, select, [contenteditable="true"]'))) return
+      const keys = [' ', 'Spacebar', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']
+      if (keys.includes(e.key)) {
+        e.preventDefault()
       }
     }
-    return true
-  }
+    window.addEventListener('keydown', preventScrollKeys, { passive: false })
+    return () => window.removeEventListener('keydown', preventScrollKeys)
+  }, [gamePhase])
 
-  const placeShip = (board: Cell[][], row: number, col: number, length: number, orientation: Orientation, shipId: number): Cell[][] => {
-    const newBoard = JSON.parse(JSON.stringify(board))
-    if (orientation === 'horizontal') {
-      for (let i = 0; i < length; i++) {
-        newBoard[row][col + i] = { state: 'ship' as CellState, shipId }
-      }
-    } else {
-      for (let i = 0; i < length; i++) {
-        newBoard[row + i][col] = { state: 'ship' as CellState, shipId }
-      }
-    }
-    return newBoard
-  }
-
-  const handleCellHover = (row: number, col: number) => {
-    if (gamePhase !== 'placement' || currentShipIndex >= playerShips.length) return
-    
-    const ship = playerShips[currentShipIndex]
-    const cells: Coordinate[] = []
-    
-    if (canPlaceShip(playerBoard, row, col, ship.length, shipOrientation)) {
-      if (shipOrientation === 'horizontal') {
-        for (let i = 0; i < ship.length; i++) {
-          cells.push({ row, col: col + i })
-        }
-      } else {
-        for (let i = 0; i < ship.length; i++) {
-          cells.push({ row: row + i, col })
-        }
-      }
-    }
-    setHoveredCells(cells)
-  }
-
-  const handleCellClick = (row: number, col: number) => {
-    if (gamePhase === 'placement' && currentShipIndex < playerShips.length) {
-      const ship = playerShips[currentShipIndex]
-      if (canPlaceShip(playerBoard, row, col, ship.length, shipOrientation)) {
-        const newBoard = placeShip(playerBoard, row, col, ship.length, shipOrientation, currentShipIndex)
-        setPlayerBoard(newBoard)
-        
-        const newShips = [...playerShips]
-        newShips[currentShipIndex].placed = true
-        setPlayerShips(newShips)
+  const handleCellClick = useCallback((row: number, col: number) => {
+    if (gamePhase === 'placement') {
+      if (placePlayerShip(row, col)) {
+        sfx.place()
+        const ship = playerShips[currentShipIndex]
+        pushToast(`${ship.name} placed`, 'success')
         
         if (currentShipIndex === playerShips.length - 1) {
-          placeAIShips()
-          setGamePhase('battle')
-          setMessage("Battle begins! Click on the opponent's board to fire")
-        } else {
-          setCurrentShipIndex(currentShipIndex + 1)
-          setMessage(`Place your ${playerShips[currentShipIndex + 1].name}`)
+          const newAIBoard = ai.placeAIShips(aiBoard)
+          placeAIShipsOnBoard(newAIBoard)
         }
-        setHoveredCells([])
+      } else {
       }
     } else if (gamePhase === 'battle' && isPlayerTurn) {
-      handlePlayerShot(row, col)
-    }
-  }
-
-  const placeAIShips = () => {
-    let newBoard = JSON.parse(JSON.stringify(aiBoard))
-    
-    SHIPS.forEach((ship, shipId) => {
-      let placed = false
-      let attempts = 0
-      while (!placed && attempts < 100) {
-        const row = Math.floor(Math.random() * BOARD_SIZE)
-        const col = Math.floor(Math.random() * BOARD_SIZE)
-        const orientation: Orientation = Math.random() > 0.5 ? 'horizontal' : 'vertical'
-        
-        if (canPlaceShip(newBoard, row, col, ship.length, orientation)) {
-          newBoard = placeShip(newBoard, row, col, ship.length, orientation, shipId)
-          placed = true
-        }
-        attempts++
+      // prevent re-click on same enemy cell; show HUD alert popover
+      if (aiBoard[row][col].state === 'hit' || aiBoard[row][col].state === 'miss') {
+        sfx.miss()
+        setAlertMessage('Already targeted. Choose another cell.')
+        return
       }
-    })
-    
-    setAIBoard(newBoard)
-  }
-
-  const handlePlayerShot = (row: number, col: number) => {
-    if (aiBoard[row][col].state === 'hit' || aiBoard[row][col].state === 'miss') return
-    
-    const newBoard = JSON.parse(JSON.stringify(aiBoard))
-    const isHit = newBoard[row][col].state === 'ship'
-    
-    if (isHit) {
-      newBoard[row][col].state = 'hit'
-      setMessage('Hit! Take another shot!')
-      setPlayerScore(playerScore + 1)
-      
-      const shipId = newBoard[row][col].shipId
-      if (isShipSunk(newBoard, shipId!)) {
-        markShipAsSunk(newBoard, shipId!)
-        setMessage(`You sunk the AI's ${SHIPS[shipId!].name}!`)
-      }
-      
-      if (checkWin(newBoard)) {
-        setWinner('player')
-        setGamePhase('gameover')
-        setMessage('Victory! You defeated the AI!')
-      }
-    } else {
-      newBoard[row][col].state = 'miss'
-      setMessage("Miss! AI's turn...")
-      setIsPlayerTurn(false)
-      setTimeout(() => handleAITurn(), 1000)
+      handlePlayerShotRef.current?.(row, col)
     }
-    
-    setAIBoard(newBoard)
-  }
+  }, [gamePhase, placePlayerShip, sfx, playerShips, currentShipIndex, pushToast, aiBoard, ai, placeAIShipsOnBoard, isPlayerTurn])
 
-  const handleAITurn = () => {
-    let target: Coordinate | null = null
-    
-    if (difficulty === 'easy') {
-      target = getRandomTarget()
-    } else if (difficulty === 'medium') {
-      target = getMediumAITarget()
-    } else {
-      target = getHardAITarget()
-    }
+  const handleAITurn = useCallback(() => {
+    const target = ai.getAITarget(playerBoard, difficulty, ai.aiMemory)
     
     if (!target) {
-      setIsPlayerTurn(true)
+      setPlayerTurn()
       return
     }
     
-    const newBoard = JSON.parse(JSON.stringify(playerBoard))
-    const isHit = newBoard[target.row][target.col].state === 'ship'
+    // Show AI shot marker briefly
+    setAIShotMarker({ row: target.row, col: target.col, variant: 'ai' })
+    setTimeout(() => setAIShotMarker(null), 1500)
+
+    const result = processAIShot(target.row, target.col)
+    setPlayerBoard(result.newBoard)
     
-    if (isHit) {
-      newBoard[target.row][target.col].state = 'hit'
-      setMessage(`AI hit your ship at ${String.fromCharCode(65 + target.row)}${target.col + 1}!`)
-      setAIScore(aiScore + 1)
+    if (result.isHit) {
+      updateMessage(`AI hit your ship at ${coordinateToNotation(target.row, target.col)}!`)
+      updateAIScore()
+      sfx.hit()
+      pushToast(`AI hit at ${coordinateToNotation(target.row, target.col)}!`, 'error')
+      pushEvent({ kind: 'hit', actor: 'ai', coord: { row: target.row, col: target.col } })
       
-      const newMemory = { ...aiMemory }
-      newMemory.huntMode = true
-      newMemory.lastHit = target
-      newMemory.hitShipCells.push(target)
+      const newMemory = ai.updateAIMemory(true, target, result.newBoard, difficulty, ai.aiMemory)
+      ai.setAIMemory(newMemory)
       
-      if (difficulty !== 'easy') {
-        const adjacentCells = getAdjacentCells(target.row, target.col)
-        adjacentCells.forEach(cell => {
-          if (!newMemory.targetQueue.some(t => t.row === cell.row && t.col === cell.col)) {
-            newMemory.targetQueue.push(cell)
-          }
-        })
+      if (result.isSunk && result.shipName) {
+        updateMessage(`AI sunk your ${result.shipName}!`)
+        sfx.sunk()
+        pushToast(`AI sunk your ${result.shipName}!`, 'error')
+        pushEvent({ kind: 'sunk', actor: 'ai', shipName: result.shipName })
+        const resetMemory = ai.resetAIMemory()
+        ai.setAIMemory(resetMemory)
       }
       
-      const shipId = newBoard[target.row][target.col].shipId
-      if (isShipSunk(newBoard, shipId!)) {
-        markShipAsSunk(newBoard, shipId!)
-        setMessage(`AI sunk your ${SHIPS[shipId!].name}!`)
-        newMemory.huntMode = false
-        newMemory.targetQueue = []
-        newMemory.hitShipCells = []
-      }
-      
-      setAIMemory(newMemory)
-      
-      if (checkWin(newBoard)) {
-        setWinner('ai')
-        setGamePhase('gameover')
-        setMessage('Defeat! The AI won this battle.')
+      if (result.isGameOver) {
+        setGameOver('ai')
+        updateMessage('Defeat! The AI won this battle.')
+        sfx.defeat()
+        pushToast('Defeat!', 'error')
       } else {
-        setTimeout(() => handleAITurn(), 1000)
+        setTimeout(() => handleAITurnRef.current?.(), AI_TURN_DELAY)
       }
     } else {
-      newBoard[target.row][target.col].state = 'miss'
-      setMessage(`AI missed at ${String.fromCharCode(65 + target.row)}${target.col + 1}. Your turn!`)
+      updateMessage(`AI missed at ${coordinateToNotation(target.row, target.col)}. Your turn!`)
+      sfx.miss()
+      pushToast(`AI missed at ${coordinateToNotation(target.row, target.col)}.`, 'info')
+      pushEvent({ kind: 'miss', actor: 'ai', coord: { row: target.row, col: target.col } })
       
-      if (difficulty !== 'easy' && aiMemory.targetQueue.length > 0) {
-        const newMemory = { ...aiMemory }
-        newMemory.targetQueue = newMemory.targetQueue.filter(
-          t => !(t.row === target!.row && t.col === target!.col)
-        )
-        setAIMemory(newMemory)
-      }
+      const newMemory = ai.updateAIMemory(false, target, playerBoard, difficulty, ai.aiMemory)
+      ai.setAIMemory(newMemory)
       
-      setIsPlayerTurn(true)
+      setPlayerTurn()
     }
+  }, [ai, playerBoard, difficulty, processAIShot, updateMessage, updateAIScore, sfx, pushToast, setPlayerTurn, setGameOver, setPlayerBoard])
+
+  const handlePlayerShot = useCallback((row: number, col: number) => {
+    if (aiBoard[row][col].state === 'hit' || aiBoard[row][col].state === 'miss') return
     
-    setPlayerBoard(newBoard)
-  }
-
-  const getRandomTarget = (): Coordinate | null => {
-    const available: Coordinate[] = []
-    for (let row = 0; row < BOARD_SIZE; row++) {
-      for (let col = 0; col < BOARD_SIZE; col++) {
-        if (playerBoard[row][col].state !== 'hit' && playerBoard[row][col].state !== 'miss') {
-          available.push({ row, col })
-        }
-      }
-    }
-    return available.length > 0 ? available[Math.floor(Math.random() * available.length)] : null
-  }
-
-  const getMediumAITarget = (): Coordinate | null => {
-    if (aiMemory.targetQueue.length > 0) {
-      const target = aiMemory.targetQueue[0]
-      if (playerBoard[target.row][target.col].state !== 'hit' && 
-          playerBoard[target.row][target.col].state !== 'miss') {
-        return target
-      }
-      const newMemory = { ...aiMemory }
-      newMemory.targetQueue.shift()
-      setAIMemory(newMemory)
-      return getMediumAITarget()
-    }
-    return getRandomTarget()
-  }
-
-  const getHardAITarget = (): Coordinate | null => {
-    if (aiMemory.targetQueue.length > 0) {
-      if (aiMemory.hitShipCells.length >= 2) {
-        const sortedHits = [...aiMemory.hitShipCells].sort((a, b) => {
-          if (a.row === b.row) return a.col - b.col
-          return a.row - b.row
-        })
-        
-        const isHorizontal = sortedHits[0].row === sortedHits[1].row
-        
-        if (isHorizontal) {
-          const row = sortedHits[0].row
-          const minCol = Math.min(...sortedHits.map(h => h.col))
-          const maxCol = Math.max(...sortedHits.map(h => h.col))
-          
-          if (maxCol + 1 < BOARD_SIZE && 
-              playerBoard[row][maxCol + 1].state !== 'hit' && 
-              playerBoard[row][maxCol + 1].state !== 'miss') {
-            return { row, col: maxCol + 1 }
-          }
-          if (minCol - 1 >= 0 && 
-              playerBoard[row][minCol - 1].state !== 'hit' && 
-              playerBoard[row][minCol - 1].state !== 'miss') {
-            return { row, col: minCol - 1 }
-          }
-        } else {
-          const col = sortedHits[0].col
-          const minRow = Math.min(...sortedHits.map(h => h.row))
-          const maxRow = Math.max(...sortedHits.map(h => h.row))
-          
-          if (maxRow + 1 < BOARD_SIZE && 
-              playerBoard[maxRow + 1][col].state !== 'hit' && 
-              playerBoard[maxRow + 1][col].state !== 'miss') {
-            return { row: maxRow + 1, col }
-          }
-          if (minRow - 1 >= 0 && 
-              playerBoard[minRow - 1][col].state !== 'hit' && 
-              playerBoard[minRow - 1][col].state !== 'miss') {
-            return { row: minRow - 1, col }
-          }
-        }
+    const result = processPlayerShot(row, col)
+    setAIBoard(result.newBoard)
+    // Show hit/miss label on enemy board briefly
+    setEnemyShotMarker({ row, col, variant: result.isHit ? 'hit' : 'miss' })
+    setTimeout(() => setEnemyShotMarker(null), 900)
+    
+    if (result.isHit) {
+      updateMessage('Hit! Take another shot!')
+      updatePlayerScore()
+      sfx.hit()
+      pushToast(`Hit at ${coordinateToNotation(row, col)}!`, 'success')
+      pushEvent({ kind: 'hit', actor: 'player', coord: { row, col } })
+      
+      if (result.isSunk && result.shipName) {
+        updateMessage(`You sunk the AI's ${result.shipName}!`)
+        sfx.sunk()
+        pushToast(`Sunk enemy ${result.shipName}!`, 'success')
+        pushEvent({ kind: 'sunk', actor: 'player', shipName: result.shipName })
       }
       
-      const target = aiMemory.targetQueue[0]
-      if (playerBoard[target.row][target.col].state !== 'hit' && 
-          playerBoard[target.row][target.col].state !== 'miss') {
-        return target
+      if (result.isGameOver) {
+        setGameOver('player')
+        updateMessage('Victory! You defeated the AI!')
+        sfx.victory()
+        pushToast('Victory!', 'success')
       }
-      const newMemory = { ...aiMemory }
-      newMemory.targetQueue.shift()
-      setAIMemory(newMemory)
-      return getHardAITarget()
+    } else {
+      updateMessage("Miss! AI's turn...")
+      setAITurn()
+      sfx.miss()
+      pushToast(`Miss at ${coordinateToNotation(row, col)}.`, 'error')
+      pushEvent({ kind: 'miss', actor: 'player', coord: { row, col } })
+      setTimeout(() => handleAITurnRef.current?.(), AI_TURN_DELAY)
     }
-    
-    const probMap: number[][] = Array(BOARD_SIZE).fill(null).map(() => Array(BOARD_SIZE).fill(0))
-    
-    for (let row = 0; row < BOARD_SIZE; row++) {
-      for (let col = 0; col < BOARD_SIZE; col++) {
-        if (playerBoard[row][col].state === 'hit' || playerBoard[row][col].state === 'miss') {
-          continue
-        }
-        
-        SHIPS.forEach(ship => {
-          ['horizontal', 'vertical'].forEach(orientation => {
-            if (canPlaceShip(playerBoard, row, col, ship.length, orientation as Orientation)) {
-              if (orientation === 'horizontal') {
-                for (let i = 0; i < ship.length; i++) {
-                  probMap[row][col + i]++
-                }
-              } else {
-                for (let i = 0; i < ship.length; i++) {
-                  probMap[row + i][col]++
-                }
-              }
-            }
-          })
-        })
-      }
-    }
-    
-    let maxProb = 0
-    const bestTargets: Coordinate[] = []
-    
-    for (let row = 0; row < BOARD_SIZE; row++) {
-      for (let col = 0; col < BOARD_SIZE; col++) {
-        if (playerBoard[row][col].state !== 'hit' && playerBoard[row][col].state !== 'miss') {
-          if (probMap[row][col] > maxProb) {
-            maxProb = probMap[row][col]
-            bestTargets.length = 0
-            bestTargets.push({ row, col })
-          } else if (probMap[row][col] === maxProb) {
-            bestTargets.push({ row, col })
-          }
-        }
-      }
-    }
-    
-    return bestTargets.length > 0 ? bestTargets[Math.floor(Math.random() * bestTargets.length)] : getRandomTarget()
-  }
+  }, [aiBoard, processPlayerShot, updateMessage, updatePlayerScore, sfx, pushToast, setAITurn, setGameOver, setAIBoard])
 
-  const getAdjacentCells = (row: number, col: number): Coordinate[] => {
-    const adjacent: Coordinate[] = []
-    const directions = [[-1, 0], [1, 0], [0, -1], [0, 1]]
-    
-    directions.forEach(([dr, dc]) => {
-      const newRow = row + dr
-      const newCol = col + dc
-      if (newRow >= 0 && newRow < BOARD_SIZE && newCol >= 0 && newCol < BOARD_SIZE) {
-        if (playerBoard[newRow][newCol].state !== 'hit' && 
-            playerBoard[newRow][newCol].state !== 'miss') {
-          adjacent.push({ row: newRow, col: newCol })
-        }
-      }
-    })
-    
-    return adjacent
-  }
+  // Set refs after functions are defined
+  handleAITurnRef.current = handleAITurn
+  handlePlayerShotRef.current = handlePlayerShot
 
-  const isShipSunk = (board: Cell[][], shipId: number): boolean => {
-    for (let row = 0; row < BOARD_SIZE; row++) {
-      for (let col = 0; col < BOARD_SIZE; col++) {
-        if (board[row][col].shipId === shipId && board[row][col].state === 'ship') {
-          return false
-        }
-      }
-    }
-    return true
-  }
-
-  const markShipAsSunk = (board: Cell[][], shipId: number) => {
-    for (let row = 0; row < BOARD_SIZE; row++) {
-      for (let col = 0; col < BOARD_SIZE; col++) {
-        if (board[row][col].shipId === shipId) {
-          board[row][col].state = 'sunk'
-        }
-      }
-    }
-  }
-
-  const checkWin = (board: Cell[][]): boolean => {
-    for (let row = 0; row < BOARD_SIZE; row++) {
-      for (let col = 0; col < BOARD_SIZE; col++) {
-        if (board[row][col].state === 'ship') {
-          return false
-        }
-      }
-    }
-    return true
-  }
-
-  const resetGame = () => {
-    initializeBoards()
-    setPlayerShips(SHIPS.map(s => ({ ...s })))
-    setCurrentShipIndex(0)
-    setShipOrientation('horizontal')
-    setHoveredCells([])
-    setIsPlayerTurn(true)
-    setWinner(null)
-    setAIMemory({ huntMode: false, targetQueue: [], hitShipCells: [] })
-    setPlayerScore(0)
-    setAIScore(0)
-    setMessage('')
-    setGamePhase('welcome')
-  }
-
-  const renderCell = (row: number, col: number, isPlayerBoard: boolean) => {
-    const board = isPlayerBoard ? playerBoard : aiBoard
-    const cell = board[row][col]
-    const isHovered = hoveredCells.some(c => c.row === row && c.col === col)
-    
-    let bgColor = 'bg-blue-400'
-    let content = null
-    
-    if (isPlayerBoard && cell.state === 'ship') {
-      bgColor = 'bg-gray-600'
-      content = <Ship className="w-4 h-4 text-gray-300" />
-    }
-    
-    if (cell.state === 'hit') {
-      bgColor = 'bg-red-600'
-      content = <Target className="w-4 h-4 text-white" />
-    } else if (cell.state === 'miss') {
-      bgColor = 'bg-blue-200'
-      content = <div className="w-2 h-2 bg-white rounded-full" />
-    } else if (cell.state === 'sunk') {
-      bgColor = 'bg-red-800'
-      content = <Anchor className="w-4 h-4 text-gray-300" />
-    }
-    
-    if (isHovered && gamePhase === 'placement') {
-      bgColor = 'bg-green-400'
-    }
-    
-    return (
-      <div
-        key={`${row}-${col}`}
-        className={`${bgColor} border border-blue-600 flex items-center justify-center cursor-pointer hover:opacity-80 transition-all`}
-        style={{ width: '100%', paddingBottom: '100%', position: 'relative' }}
-        onMouseEnter={() => isPlayerBoard && handleCellHover(row, col)}
-        onMouseLeave={() => setHoveredCells([])}
-        onClick={() => handleCellClick(row, col)}
-      >
-        <div className="absolute inset-0 flex items-center justify-center">
-          {content}
-        </div>
-      </div>
-    )
-  }
-
-  const renderBoard = (isPlayerBoard: boolean) => {
-    const scale = isPlayerBoard ? 'scale-100' : 'scale-75'
-    const opacity = isPlayerBoard ? 'opacity-100' : 'opacity-90'
-    
-    return (
-      <div className={`${scale} ${opacity} transition-all`}>
-        <div className="grid grid-cols-11 gap-1 bg-amber-800 p-4 rounded-lg shadow-2xl border-4 border-amber-900">
-          <div></div>
-          {Array.from({ length: BOARD_SIZE }, (_, i) => (
-            <div key={i} className="text-center text-amber-100 font-bold text-sm">
-              {i + 1}
-            </div>
-          ))}
-          {Array.from({ length: BOARD_SIZE }, (_, row) => (
-            <>
-              <div key={`label-${row}`} className="flex items-center justify-center text-amber-100 font-bold text-sm">
-                {String.fromCharCode(65 + row)}
-              </div>
-              {Array.from({ length: BOARD_SIZE }, (_, col) => renderCell(row, col, isPlayerBoard))}
-            </>
-          ))}
-        </div>
-      </div>
-    )
-  }
 
   if (gamePhase === 'welcome') {
     return (
@@ -568,8 +212,11 @@ function App() {
             <h1 className="text-6xl font-bold text-amber-100 tracking-wider">BATTLESHIP</h1>
             <p className="text-xl text-amber-200">Command your fleet and sink the enemy!</p>
           </div>
+
           <Button 
-            onClick={startGame}
+            onClick={() => {
+              startGame()
+            }}
             className="bg-red-700 hover:bg-red-800 text-white text-2xl px-12 py-6 rounded-lg shadow-lg"
           >
             Start Battle
@@ -586,19 +233,25 @@ function App() {
           <h2 className="text-4xl font-bold text-amber-100">Select Difficulty</h2>
           <div className="space-y-4">
             <Button 
-              onClick={() => selectDifficulty('easy')}
+              onClick={() => {
+                selectDifficulty('easy')
+              }}
               className="w-full bg-green-600 hover:bg-green-700 text-white text-xl px-8 py-6 rounded-lg shadow-lg"
             >
               Easy - Random AI
             </Button>
             <Button 
-              onClick={() => selectDifficulty('medium')}
+              onClick={() => {
+                selectDifficulty('medium')
+              }}
               className="w-full bg-yellow-600 hover:bg-yellow-700 text-white text-xl px-8 py-6 rounded-lg shadow-lg"
             >
               Medium - Hunting AI
             </Button>
             <Button 
-              onClick={() => selectDifficulty('hard')}
+              onClick={() => {
+                selectDifficulty('hard')
+              }}
               className="w-full bg-red-600 hover:bg-red-700 text-white text-xl px-8 py-6 rounded-lg shadow-lg"
             >
               Hard - Strategic AI
@@ -632,44 +285,70 @@ function App() {
     )
   }
 
+  const bgClass = gamePhase === 'placement' || gamePhase === 'battle' ? 'ocean-paused' : ''
   return (
     <div 
-      className="min-h-screen flex flex-col items-center justify-center p-8"
-      style={{
-        background: 'linear-gradient(135deg, #8B4513 0%, #A0522D 50%, #8B4513 100%)',
-        backgroundImage: `
-          repeating-linear-gradient(90deg, rgba(139, 69, 19, 0.3) 0px, transparent 1px, transparent 100px, rgba(139, 69, 19, 0.3) 101px),
-          repeating-linear-gradient(0deg, rgba(139, 69, 19, 0.3) 0px, transparent 1px, transparent 100px, rgba(139, 69, 19, 0.3) 101px)
-        `
-      }}
+      className={`min-h-screen ocean-bg ${bgClass} flex flex-col items-center px-8 pt-20 md:pt-24 pb-8`}
     >
-      <div className="mb-6 text-center space-y-2">
-        <h1 className="text-4xl font-bold text-amber-100 tracking-wider">BATTLESHIP</h1>
-        <p className="text-xl text-amber-200">{message}</p>
-        {gamePhase === 'battle' && (
-          <div className="flex gap-8 justify-center text-amber-100 text-lg">
-            <div>Your Hits: {playerScore}</div>
-            <div>AI Hits: {aiScore}</div>
-          </div>
-        )}
+      <HUD
+        muted={muted}
+        onToggleMute={toggleMute}
+        onReset={() => {
+          if (window.confirm('Start a new game? Current progress will be lost.')) {
+            resetGame()
+          }
+        }}
+        playerName={gameState.playerName}
+        aiName={gameState.aiName}
+        onChangePlayerName={(n) => gameState.setPlayerName(n)}
+        onChangeAIName={(n) => gameState.setAIName(n)}
+        alertMessage={alertMessage ?? undefined}
+        onClearAlert={() => setAlertMessage(null)}
+      />
+      <div className="mb-8 text-center">
+        <h1 className="text-4xl font-bold text-amber-100 tracking-wider mb-4">BATTLESHIP</h1>
+        <div className="min-h-[4.5rem] md:min-h-[4.5rem] flex flex-col items-center justify-start">
+          <p className="text-lg md:text-xl text-amber-200 leading-relaxed tracking-wide">{message}</p>
+          {gamePhase === 'battle' && (
+            <div className="mt-2 flex gap-8 justify-center text-amber-100 text-lg">
+              <div>Your Hits: {playerScore}</div>
+              <div>AI Hits: {aiScore}</div>
+            </div>
+          )}
+        </div>
       </div>
 
       {gamePhase === 'placement' && (
         <div className="mb-6 space-y-4">
-          <div className="flex gap-4 justify-center">
-            {playerShips.map((ship, idx) => (
-              <div 
-                key={ship.name}
-                className={`px-4 py-2 rounded ${
-                  ship.placed ? 'bg-green-700' : idx === currentShipIndex ? 'bg-blue-700' : 'bg-gray-700'
-                } text-white`}
-              >
-                {ship.name} ({ship.length})
-              </div>
-            ))}
+          <div className="text-center text-amber-200">
+            Current: {playerShips[currentShipIndex]?.name} ({playerShips[currentShipIndex]?.length}) • Orientation: {shipOrientation}
+          </div>
+          <div className="flex flex-wrap gap-3 justify-center">
+            {playerShips.map((ship, idx) => {
+              const isActive = idx === currentShipIndex && !ship.placed
+              const isPlaced = ship.placed
+              return (
+                <button
+                  key={ship.name}
+                  type="button"
+                  onClick={() => gameState.selectShipIndex(idx)}
+                  draggable
+                  onDragStart={(e) => {
+                    // Always select (and unplace if needed) before dragging
+                    gameState.selectShipIndex(idx)
+                    e.dataTransfer.setData('text/plain', String(idx))
+                  }}
+                  className={`px-4 py-2 rounded text-white transition-colors cursor-grab active:cursor-grabbing select-none ${
+                    isPlaced ? 'bg-green-700 hover:bg-green-600' : isActive ? 'bg-blue-700' : 'bg-gray-700 hover:bg-gray-600'
+                  }`}
+                >
+                  {ship.name} ({ship.length})
+                </button>
+              )
+            })}
           </div>
           <Button
-            onClick={() => setShipOrientation(shipOrientation === 'horizontal' ? 'vertical' : 'horizontal')}
+            onClick={rotateShip}
             className="bg-amber-700 hover:bg-amber-800 text-white"
           >
             <RotateCw className="w-4 h-4 mr-2" />
@@ -680,26 +359,75 @@ function App() {
 
       <div className="flex gap-16 items-center">
         <div className="space-y-2">
-          <h3 className="text-2xl font-bold text-amber-100 text-center">Your Fleet</h3>
-          {renderBoard(true)}
+          <h3 className="text-2xl font-bold text-amber-100 text-center">{gameState.playerName}</h3>
+          <Board
+            board={playerBoard}
+            isPlayerBoard={true}
+            boardSize={BOARD_SIZE}
+            hoveredCells={hoveredCells}
+            gamePhase={gamePhase}
+            onCellHover={handleCellHover}
+            onClearHover={() => setHoveredCells([])}
+            onCellClick={handleCellClick}
+            canClick={gamePhase === 'placement'}
+            hoverValid={gameState.hoverValid}
+            shotMarker={aiShotMarker ?? undefined}
+            onCellDrop={(row, col, shipIndex) => {
+              if (gamePhase !== 'placement') return
+              if (typeof shipIndex === 'number') {
+                gameState.selectShipIndex(shipIndex)
+              }
+              handleCellClick(row, col)
+            }}
+          />
         </div>
 
         {gamePhase === 'battle' && (
           <div className="space-y-2">
-            <h3 className="text-xl font-bold text-amber-100 text-center">Enemy Waters</h3>
-            {renderBoard(false)}
+            <h3 className="text-xl font-bold text-amber-100 text-center">{gameState.aiName}</h3>
+            <Board
+              board={aiBoard}
+              isPlayerBoard={false}
+              boardSize={BOARD_SIZE}
+              hoveredCells={hoveredCells}
+              gamePhase={gamePhase}
+              onCellHover={undefined}
+              onEnemyHover={(r, c) => setEnemyHover({ row: r, col: c })}
+              onEnemyClearHover={() => setEnemyHover(null)}
+              onClearHover={() => setHoveredCells([])}
+              onCellClick={handleCellClick}
+              canClick={gamePhase === 'battle' && isPlayerTurn}
+              shotMarker={enemyShotMarker ?? undefined}
+              enemyHover={enemyHover}
+            />
+            {/* Inline notice removed to avoid duplicate past moves UI; rely on Battle Log */}
           </div>
         )}
       </div>
 
       {gamePhase === 'battle' && (
-        <Button
-          onClick={resetGame}
-          className="mt-8 bg-gray-700 hover:bg-gray-800 text-white"
-        >
-          New Game
-        </Button>
+        <>
+          <div className="mt-8 w-full max-w-5xl grid grid-cols-1 md:grid-cols-3 gap-6">
+            <div className="md:col-span-2">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <Scorecard title={gameState.playerName} board={playerBoard} ships={playerShips} />
+                <Scorecard title={gameState.aiName} board={aiBoard} ships={SHIPS} />
+              </div>
+            </div>
+            <div>
+              <MiniLog events={events} />
+            </div>
+          </div>
+
+          <Button
+            onClick={resetGame}
+            className="mt-8 bg-gray-700 hover:bg-gray-800 text-white"
+          >
+            New Game
+          </Button>
+        </>
       )}
+
     </div>
   )
 }

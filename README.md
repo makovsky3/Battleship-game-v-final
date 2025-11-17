@@ -57,7 +57,7 @@ npm install
 npm run dev
 ```
 
-4. Open your browser and navigate to `http://localhost:5173`
+4. Open your browser and navigate to `http://localhost:5173` (default Vite port)
 
 ### Building for Production
 
@@ -112,8 +112,8 @@ Random shot selection with no memory of previous hits.
 ```
 battleship-game/
 ├── src/
-│   ├── App.tsx          # Main game component with all game logic
-│   ├── App.css          # Custom styles
+│   ├── App.tsx          # Main game component and layout
+│   ├── App.css          # Custom styles and animations
 │   ├── main.tsx         # Application entry point
 │   └── components/
 │       └── ui/          # shadcn/ui components
@@ -122,20 +122,32 @@ battleship-game/
 └── package.json         # Dependencies and scripts
 ```
 
+## 📜 Scripts
+
+Common scripts:
+
+```bash
+npm run dev         # Start dev server (http://localhost:5173)
+npm run build       # Type-check + build production bundle
+npm run preview     # Preview the production build locally
+npm run lint        # Run ESLint
+npm run test        # Run unit tests with Vitest
+```
+
 ## 🎨 Customization
 
 ### Changing Colors
-The game uses Tailwind CSS classes. To modify colors, edit the className properties in `src/App.tsx`:
+The game uses Tailwind CSS classes. To modify colors, edit classes in components (e.g., `src/components/Board.tsx`) or global styles in `src/App.css`:
 - Board background: `bg-amber-800`
 - Water cells: `bg-blue-400`
 - Hit markers: `bg-red-600`
 - Miss markers: `bg-blue-200`
 
 ### Modifying Ship Configuration
-Edit the `SHIPS` array in `src/App.tsx` to change ship types, lengths, or add new ships.
+Edit the `SHIPS` array in `src/constants/game.ts` to change ship types, lengths, or add new ships.
 
 ### Adjusting Board Size
-Change the `BOARD_SIZE` constant in `src/App.tsx` (default is 10).
+Change the `BOARD_SIZE` constant in `src/constants/game.ts` (default is 10).
 
 ## 🤝 Contributing
 
