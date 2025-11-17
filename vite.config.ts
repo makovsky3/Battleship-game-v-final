@@ -4,6 +4,7 @@ import path from 'path'
 
 export default defineConfig({
   plugins: [react()],
+  base: '/Battleship-game-v-final/',
   server: {
     port: 3000,
     open: true,
@@ -32,4 +33,3 @@ export default defineConfig({
     },
   },
 })
-
