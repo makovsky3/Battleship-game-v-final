@@ -4,7 +4,11 @@ A modern, interactive Battleship game built with React, TypeScript, and Tailwind
 
 ## 🎮 Live Demo
 
-Play the game here: [https://battleship-game-app-m2fzdzw5.devinapps.com](https://battleship-game-app-m2fzdzw5.devinapps.com)
+Play the game here: [https://makovsky3.github.io/Battleship-game-v-final/](https://makovsky3.github.io/Battleship-game-v-final/)
+
+## 📖 Repository Guide
+
+See the repository organization guide: [docs/REPO_GUIDE.md](./docs/REPO_GUIDE.md)
 
 ## ✨ Features
 
